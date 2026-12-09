@@ -654,6 +654,7 @@ function computeLots(opt){
   const start = state.stockStart || '';
   const afterStart = d => !start || !d || d >= start;
   const addOver = (pid,p)=>{ over[pid]=(over[pid]||0)+p; };
+  const owed = [], overLoc = {};
   state.stockEntries.forEach(e=>{
     if(!afterStart(e.date)) return;
     const loc = entryLoc(e), ppb = pieceFactor(e.pid);
@@ -682,7 +683,7 @@ function computeLots(opt){
         legacy[it.pid] = (legacy[it.pid]||0) + it.qty*(lineUnit(it)==='pack'?1:pieceFactor(it.pid));
       }
     });
-    if(evLines.length || (o.splits && o.splits.length)) events.push({seq:o.seq||o.id, type:'order', splits:o.splits||[], lines:evLines});
+    if(evLines.length || (o.splits && o.splits.length)) events.push({seq:o.seq||o.id, type:'order', loc:o.loc||'offline', splits:o.splits||[], lines:evLines});
   });
   Object.keys(legacy).forEach(pid=>{
     const ppb = pieceFactor(pid);
@@ -694,7 +695,7 @@ function computeLots(opt){
   events.sort((a,b)=>a.seq-b.seq).forEach(ev=>{
     if(ev.type==='adjNeg'){
       const un = takeBoxesFIFO(lots, ev.pid, ev.loc, ev.boxes);
-      if(un>0) addOver(ev.pid, un*pieceFactor(ev.pid));
+      if(un>0) owed.push({pid:ev.pid, loc:ev.loc, unit:'box', qty:un});
     } else if(ev.type==='move'){
       if(ev.mtype==='split'){
         const l = lots[ev.lotId+'|'+ev.loc];
@@ -713,12 +714,22 @@ function computeLots(opt){
       ev.splits.forEach(sp=>{ const l=lots[sp.key]; if(l){ l.boxes -= sp.boxes; l.packs += sp.boxes*pieceFactor(l.pid); } });
       ev.lines.forEach(it=> it.alloc.forEach(a=>{
         const l = a.key ? lots[a.key] : null;
-        if(!l){ const ap = a.pid||it.pid||'?'; addOver(ap, a.qty*(a.unit==='pack'?1:pieceFactor(ap))); return; }
+        if(!l){ owed.push({pid:a.pid||it.pid||'?', loc:a.loc||ev.loc||'offline', unit:a.unit, qty:a.qty}); return; }
         if(a.unit==='pack') l.packs -= a.qty; else l.boxes -= a.qty;
       }));
     }
   });
-  return {lots, over};
+  // 缺貨的部分之後補登進貨，會自動從新進來的庫存沖掉；還是不夠才算「待補登」
+  owed.forEach(o=>{
+    const ppb = pieceFactor(o.pid); let unmetPieces = 0;
+    if(o.unit==='pack'){
+      let n = o.qty;
+      Object.values(lots).filter(l=>l.pid===o.pid && l.loc===o.loc).sort(byLot).forEach(l=>{ if(n>0) n = consumePieces(l,n,ppb); });
+      unmetPieces = n;
+    } else { unmetPieces = takeBoxesFIFO(lots, o.pid, o.loc, o.qty)*ppb; }
+    if(unmetPieces>0){ addOver(o.pid, unmetPieces); overLoc[o.pid] = overLoc[o.pid]||{}; overLoc[o.pid][o.loc] = (overLoc[o.pid][o.loc]||0) + unmetPieces; }
+  });
+  return {lots, over, overLoc};
 }
 
 function planSplits(lots, loc, req){
@@ -759,6 +770,7 @@ function campPids(c){ return (c.pids && c.pids.length) ? c.pids : [c.pid]; }
 // 一組 = paidPer 盒付費 + giftPer 盒贈品，口味可自由搭配。mixList = 每組各口味盒數 [{pid,n}]
 function allocCampaign(lots, c, groups, loc, mixList, giftPid){
   const alloc = []; let short = 0;
+  const miss = (pid, qty, where)=>{ if(qty>0){ alloc.push({key:'', unit:'box', qty, cost:0, pid, loc:where}); short += qty; } };
   const take = (filter, need)=>{
     const list = Object.values(lots).filter(filter).sort(byLot);
     for(const l of list){ if(need<=0) break; const t=Math.min(need, Math.max(l.boxes,0)); if(t>0){ alloc.push({key:l.key, unit:'box', qty:t, cost:l.cost, lotId:l.lotId, kind:l.kind, pid:l.pid}); l.boxes-=t; need-=t; } }
@@ -770,17 +782,17 @@ function allocCampaign(lots, c, groups, loc, mixList, giftPid){
   const order = Object.keys(need).sort((x,y)=> ((y===giftPid)-(x===giftPid)) || (evOf(y)-evOf(x)));
   let giftLeft = groups*c.giftPer; const giftBy = {};
   order.forEach(pid=>{ const g = Math.min(giftLeft, need[pid], evOf(pid)); giftBy[pid] = g; giftLeft -= g; });
-  short += giftLeft;
+  if(giftLeft>0 && order.length) miss(order[0], giftLeft, 'event');
   const paid = {}; order.forEach(pid=>{ paid[pid] = need[pid] - giftBy[pid]; });
-  let excess = giftLeft; // 贈品不夠時，不要同時多扣付費正貨
+  let excess = giftLeft;
   order.slice().reverse().forEach(pid=>{ const cut = Math.min(excess, paid[pid]); paid[pid] -= cut; excess -= cut; });
   order.forEach(pid=>{
     let g = giftBy[pid];
     if(c.giftLotId && pid===c.pid) g = take(l=>l.lotId===c.giftLotId && l.loc==='event' && l.pid===pid, g);
-    g = take(l=>l.pid===pid && l.loc==='event', g); short += g;
+    g = take(l=>l.pid===pid && l.loc==='event', g); miss(pid, g, 'event');
     let p = paid[pid];
     if(c.paidLotId && pid===c.pid) p = take(l=>l.lotId===c.paidLotId && l.loc===loc, p);
-    p = take(l=>l.pid===pid && l.loc===loc, p); short += p;
+    p = take(l=>l.pid===pid && l.loc===loc, p); miss(pid, p, loc);
   });
   return {alloc, short};
 }
@@ -880,7 +892,7 @@ function perfYear(orders, year){
 // ===== ENGINE END =====
 
 // ---------- CATEGORY TABS ----------
-const CATS = [{id:'fiber',label:'纖體保健'},{id:'skin',label:'美肌'},{id:'campaign',label:'活動'},{id:'fixed',label:'固定項目'},{id:'gift',label:'贈品'},{id:'self',label:'自用'}];
+const CATS = [{id:'fiber',label:'纖體保健'},{id:'skin',label:'美肌'},{id:'campaign',label:'活動'},{id:'income',label:'其他收入'},{id:'fixed',label:'固定項目'},{id:'gift',label:'贈品'},{id:'self',label:'自用'}];
 function initCatTabs(){
   const el = document.getElementById('catTabs');
   el.innerHTML = CATS.map(c=>`<div class="cat-tab ${c.id===state.cat?'active':''}" data-cat="${c.id}">${c.label}</div>`).join('');
@@ -898,6 +910,20 @@ function stockText(sm, ppb){
 // ---------- PRODUCT AREA ----------
 function renderProducts(){
   const area = document.getElementById('productArea');
+  if(state.cat==='income'){
+    area.innerHTML = `<div class="section-title" style="margin-top:0;">其他收入（不用選商品，只記金額）</div>
+      <div class="custom-form">
+        <div class="fld-lab">收入金額</div><div class="row"><input id="incAmt" type="text" inputmode="decimal" placeholder="例如 1200"></div>
+        <div class="fld-lab">說明</div><div class="row"><input id="incName" value="轉售自用商品" placeholder="例如：轉售自用商品"></div>
+        <div class="row"><div style="flex:1;"><div class="fld-lab">買家（選填）</div><input id="incCust" placeholder="姓名"></div>
+        <div style="flex:1;"><div class="fld-lab">成本（選填）</div><input id="incCost" type="text" inputmode="decimal" placeholder="0"></div></div>
+        <div class="fld-lab">日期</div><div class="row"><input id="incDate" type="date" value="${todayTW()}"></div>
+        <button class="btn btn-gold btn-full" onclick="saveIncomeOrder()">直接記帳</button>
+        <button class="btn btn-ghost btn-full" style="margin-top:8px;" onclick="addIncomeLine()">加入訂單明細（要算手續費或折扣時）</button>
+        <div style="font-size:12px;color:var(--ink-soft);margin-top:10px;line-height:1.6;">不會動到庫存。成本不填就是 0，整筆金額當利潤；如果想把當初買的成本也記進去，填在「成本」。</div>
+      </div>`;
+    return;
+  }
   if(state.cat==='fixed'){
     area.innerHTML = `<div class="fixed-list">` + FIXED_ITEMS.map((f,i)=>`
       <div class="fixed-item" onclick="addFixedToCart(${i})"><span class="fname">${f.name}</span>
@@ -998,6 +1024,29 @@ function confirmGift(pid, mode){
   addLine({pid, name:itemName(pid)+'（'+label+(giftSrc?'・活動贈品':'')+'）', kind:mode, qty, unitRev:0, unit:giftUnit, lotPref:null, src:giftSrc||null});
 }
 function closeModal(){ document.getElementById('overlay').classList.remove('show'); }
+function incomeInput(){
+  const amt = Number(document.getElementById('incAmt').value), cost = Number(document.getElementById('incCost').value)||0;
+  if(!amt || amt<=0){ alert('請輸入收入金額'); return null; }
+  return {amt, cost, name:document.getElementById('incName').value.trim() || '其他收入', cust:document.getElementById('incCust').value.trim(), date:document.getElementById('incDate').value || todayTW()};
+}
+function addIncomeLine(){
+  const v = incomeInput(); if(!v) return;
+  const m = state.cart.meta; m.date = v.date; if(v.cust) m.customer = v.cust;
+  addLine({kind:'income', name:v.name, qty:1, unitRev:v.amt, unitCost:v.cost});
+  document.getElementById('incAmt').value = ''; document.getElementById('incCost').value = '';
+}
+async function saveIncomeOrder(){
+  const v = incomeInput(); if(!v) return;
+  const id = uid();
+  state.orders.unshift({id, seq:id, v:2, customer:v.cust || '其他收入', note:v.name, saleDate:v.date, date:v.date+'T04:00:00.000Z', tier:state.tier,
+    items:[{kind:'income', name:v.name, qty:1, unitRev:v.amt, unitCost:v.cost}], goods:v.amt, discount:0, discountKey:'none', feeMode:'none', feeRate:0, feeActual:'', fee:0,
+    rev:v.amt, cost:v.cost, profit:round2(v.amt-v.cost), splits:[], splitReqList:[]});
+  await saveOrders();
+  document.getElementById('incAmt').value = ''; document.getElementById('incCost').value = '';
+  renderOrders(); renderPerf(); renderReport();
+  alert('已記帳：'+v.name+' '+fmtM(v.amt));
+}
+function setIncome(i, field, v){ state.cart.lines[i][field] = Number(v)||0; updateTotalsOnly(); }
 function addFixedToCart(i){
   const f = FIXED_ITEMS[i];
   addLine({name:f.name, qty:1, unitRev:f.type==='rev'?f.amt:0, unitCost:f.type==='cost'?-f.amt:0, kind:'fixed'});
@@ -1013,7 +1062,7 @@ function addCustomExpense(){
 // ---------- CART STATE / SUMMARY BAR ----------
 function cartCountNum(){
   let n = 0;
-  state.cart.lines.forEach(l=>{ if(l.kind==='fixed'||l.kind==='custom'||l.kind==='shopee') return; n += l.qty; });
+  state.cart.lines.forEach(l=>{ if(l.kind==='fixed'||l.kind==='custom'||l.kind==='shopee'||l.kind==='income') return; n += l.qty; });
   return n || state.cart.lines.length;
 }
 function updateCartUI(){
@@ -1128,7 +1177,10 @@ function renderOrderLine(ln, i, r, c){
   const isFree = ln.kind==='gift'||ln.kind==='self';
   const tag = isFree ? `<span class="ol-tag">${ln.kind==='self'?'自用':'贈品'}</span>` : (ln.kind==='campaign'?'<span class="ol-tag">活動</span>':'');
   let h = `<div class="ol"><div class="ol-top"><div class="ol-name">${esc(ln.name)}${tag}</div><button class="line-del" onclick="removeLine(${i})">✕</button></div>`;
-  if(isExpense){
+  if(ln.kind==='income'){
+    h += `<div class="ol-row"><span class="ol-sub">收入金額</span><div class="pricebox">$<input type="text" inputmode="decimal" value="${ln.unitRev||0}" oninput="setIncome(${i},'unitRev',this.value)"></div></div>
+      <div class="ol-row"><span class="ol-sub">成本（選填）</span><div class="pricebox">$<input type="text" inputmode="decimal" value="${ln.unitCost||0}" oninput="setIncome(${i},'unitCost',this.value)"></div></div>`;
+  } else if(isExpense){
     const isRev = (ln.unitRev||0)>0;
     h += `<div class="ol-row"><span class="ol-sub">${isRev?'收入':'支出'}金額</span><div class="pricebox">$<input type="text" inputmode="decimal" value="${isRev?ln.unitRev:(ln.unitCost||0)}" oninput="setAmount(${i},this.value)"></div></div>`;
   } else {
@@ -1169,7 +1221,7 @@ function renderOrderLine(ln, i, r, c){
   h += `<div class="ol-sub" id="olnum-${i}">小計 ${fmtM(r.rev)}・成本 ${fmtM(r.cost)}</div>`;
   c.issues.filter(x=>x.i===i).forEach(x=>{
     if(x.type==='packShort') h += `<div class="warn">單包不足（缺 ${x.qty} 包）<button class="mini" onclick="addSplit('${ln.pid.replace(/'/g,"\\'")}')">拆 1 盒補足</button></div>`;
-    else if(x.type==='short') h += `<div class="warn">${LOC_LABEL[state.cart.meta.loc]}庫存不足（缺 ${x.qty}），儲存後記為待補登</div>`;
+    else if(x.type==='short') h += `<div class="warn">${LOC_LABEL[state.cart.meta.loc]}庫存不足（缺 ${x.qty}），缺的部分記為待補登，之後補登進貨會自動沖掉</div>`;
     else if(x.type==='campaignMax') h += `<div class="warn">超過活動剩餘組數（剩 ${x.left} 組）</div>`;
     else if(x.type==='mixSum') h += `<div class="warn">每組口味盒數合計要等於 ${x.per}（目前 ${x.sum}）</div>`;
     else if(x.type==='noCampaign') h += `<div class="warn">找不到這個活動</div>`;
@@ -1393,7 +1445,7 @@ function renderPerf(){
 }
 
 // ---------- RANKING REPORT (排行報表) ----------
-const KIND_LABEL = {downline:'賣給下線', retail:'零售給消費者', campaign:'活動組合', gift:'贈品成本', self:'自用成本', shopee:'蝦皮抽成（舊單）', fixed:'固定項目', custom:'自訂項目'};
+const KIND_LABEL = {downline:'賣給下線', retail:'零售給消費者', campaign:'活動組合', gift:'贈品成本', self:'自用成本', shopee:'蝦皮抽成（舊單）', income:'其他收入（轉售等）', fixed:'固定項目', custom:'自訂項目'};
 const PIE_COLORS = ['#C15C7C','#B8863E','#3F6E52','#6B5E70','#9E4763','#4C7A63','#8C6239','#5A4B6B','#A6483F','#2F5233','#7A5C8C','#C98A3E'];
 function renderPieSVG(data){
   const total = data.reduce((s,d)=>s+d.value,0), size = 150, r = 55, cx = size/2, cy = size/2, circ = 2*Math.PI*r;
@@ -1550,7 +1602,11 @@ function renderStockGrid(){
   let total = 0; allInventoryItems().forEach(it=>{ total += Math.max(stockSummary(L.lots, L.over, it.id).value, 0); });
   setText('stockTotalValue', fmt(total));
 }
-function locCount(L, pid, loc){ return Object.values(L.lots).filter(l=>l.pid===pid && l.loc===loc).reduce((s,l)=>s+l.boxes,0); }
+function locCount(L, pid, loc){
+  const base = Object.values(L.lots).filter(l=>l.pid===pid && l.loc===loc).reduce((s,l)=>s+l.boxes,0);
+  const ow = (L.overLoc && L.overLoc[pid] && L.overLoc[pid][loc]) || 0;
+  return base - Math.ceil(ow/pieceFactor(pid));
+}
 function openStockModal(pid){
   const L = computeLots(), ppb = pieceFactor(pid), sm = stockSummary(L.lots, L.over, pid);
   const lots = Object.values(L.lots).filter(l=>l.pid===pid && (l.boxes!==0||l.packs!==0)).sort(byLot);
@@ -1558,7 +1614,8 @@ function openStockModal(pid){
   document.getElementById('mName').textContent = itemName(pid);
   document.getElementById('mSpec').textContent = '線下 '+fmtLoc(sm.offline,ppb)+'　線上 '+fmtLoc(sm.online,ppb)+'　估值 '+fmtM(sm.value);
   const q = pid.replace(/'/g,"\\'");
-  let h = `<div class="opt-label">目前批次（先進先出，各批保留實際進貨成本）</div>`;
+  let h = sm.over>0 ? `<div class="notice">這個商品有 ${ppb>1?Math.ceil(sm.over/ppb)+' 盒':sm.over} 是「先賣出、庫存還沒登記」的待補登。把進貨補登進來（日期不用早於訂單），系統會自動沖掉，紅字就會消失。如果你已經實際點過貨，直接在下面「盤點修正」填現場盒數，也會一併對齊。</div>` : '';
+  h += `<div class="opt-label">目前批次（先進先出，各批保留實際進貨成本）</div>`;
   h += lots.length ? lots.map(l=>{
     let act = '';
     if(l.loc==='offline'||l.loc==='online'){
