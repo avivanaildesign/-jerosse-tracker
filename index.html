@@ -1046,6 +1046,7 @@ async function saveIncomeOrder(){
   renderOrders(); renderPerf(); renderReport();
   alert('已記帳：'+v.name+' '+fmtM(v.amt));
 }
+function setCampSelf(i,on){ const l = state.cart.lines[i]; if(on){ l.prevRev = l.unitRev; l.unitRev = 0; l.self = true; } else { l.self = false; l.unitRev = l.prevRev||0; } updateCartUI(); }
 function setIncome(i, field, v){ state.cart.lines[i][field] = Number(v)||0; updateTotalsOnly(); }
 function addFixedToCart(i){
   const f = FIXED_ITEMS[i];
@@ -1175,7 +1176,7 @@ function renderOrderLine(ln, i, r, c){
   const unit = lineUnit(ln);
   const isExpense = ln.kind==='fixed'||ln.kind==='custom'||ln.kind==='shopee';
   const isFree = ln.kind==='gift'||ln.kind==='self';
-  const tag = isFree ? `<span class="ol-tag">${ln.kind==='self'?'自用':'贈品'}</span>` : (ln.kind==='campaign'?'<span class="ol-tag">活動</span>':'');
+  const tag = isFree ? `<span class="ol-tag">${ln.kind==='self'?'自用':'贈品'}</span>` : (ln.kind==='campaign'?(ln.self?'<span class="ol-tag">活動・自用</span>':'<span class="ol-tag">活動</span>'):'');
   let h = `<div class="ol"><div class="ol-top"><div class="ol-name">${esc(ln.name)}${tag}</div><button class="line-del" onclick="removeLine(${i})">✕</button></div>`;
   if(ln.kind==='income'){
     h += `<div class="ol-row"><span class="ol-sub">收入金額</span><div class="pricebox">$<input type="text" inputmode="decimal" value="${ln.unitRev||0}" oninput="setIncome(${i},'unitRev',this.value)"></div></div>
@@ -1189,7 +1190,7 @@ function renderOrderLine(ln, i, r, c){
     else if(ppb>1 && ln.src!=='event') h += `<div class="useg"><button class="${unit==='box'?'on':''}" onclick="setUnit(${i},'box')">${p?esc(specUnit(p)||'盒'):'盒'}</button><button class="${unit==='pack'?'on':''}" onclick="setUnit(${i},'pack')">單包</button></div>`;
     else h += `<span class="ol-unit">${p?esc(specUnit(p)):'件'}</span>`;
     h += `<div class="stepper"><button onclick="stepQty(${i},-1)">－</button><input type="text" inputmode="numeric" value="${ln.qty}" onchange="setQty(${i},this.value)"><button onclick="stepQty(${i},1)">＋</button></div>`;
-    if(!isFree) h += `<div class="pricebox">$<input type="text" inputmode="decimal" value="${ln.unitRev||0}" oninput="setPrice(${i},this.value)"></div>`;
+    if(!isFree && !(ln.kind==='campaign' && ln.self)) h += `<div class="pricebox">$<input type="text" inputmode="decimal" value="${ln.unitRev||0}" oninput="setPrice(${i},this.value)"></div>`;
     h += `</div>`;
     if(ln.pid && ln.kind!=='campaign' && !ln.legacy){
       if(isFree) h += `<div class="ol-row" style="margin-top:6px;"><span class="ol-sub" style="flex:1;margin:0;">扣貨來源</span><select onchange="setSrc(${i},this.value)" style="padding:8px;border:1px solid var(--line);border-radius:8px;"><option value="">一般庫存（${LOC_LABEL[state.cart.meta.loc]}）</option><option value="event" ${ln.src==='event'?'selected':''}>活動保留（贈品）</option></select></div>`;
@@ -1213,6 +1214,7 @@ function renderOrderLine(ln, i, r, c){
         if(cp.giftPer>0) h += `<div class="ol-row" style="margin-top:4px;"><span class="ol-sub" style="flex:1;margin:0;">贈品算哪個口味</span><select onchange="setGiftPid(${i},this.value)" style="padding:8px;border:1px solid var(--line);border-radius:8px;">
           <option value="">自動（活動保留多的先扣）</option>${pids.map(p=>`<option value="${esc(p)}" ${ln.giftPid===p?'selected':''}>${esc(itemName(p))}</option>`).join('')}</select></div>`;
       }
+      h += `<label style="display:flex;align-items:center;gap:8px;margin-top:8px;font-size:14px;font-weight:700;"><input type="checkbox" ${ln.self?'checked':''} onchange="setCampSelf(${i},this.checked)" style="width:20px;height:20px;"> 這組是自己用（不收錢）</label>`;
       h += `<div class="ol-sub">扣貨：${allocText(r) || '—'}</div>`;
     } else if(ln.legacy){
       h += `<div class="ol-sub">舊單成本照原紀錄計算</div>`;
@@ -1288,6 +1290,7 @@ function buildSavedLine(ln, r){
   if(ln.label) o.label = ln.label;
   if(ln.campaignId) o.campaignId = ln.campaignId;
   if(ln.mixList) o.mixList = ln.mixList.map(m=>({pid:m.pid, n:m.n}));
+  if(ln.self){ o.self = true; o.prevRev = ln.prevRev||0; if(o.name.indexOf('（自用）')<0) o.name += '（自用）'; }
   if(ln.giftPid) o.giftPid = ln.giftPid;
   if(ln.src) o.src = ln.src;
   if(ln.costMode){ o.costMode = ln.costMode; if(ln.costMode==='custom') o.customCost = ln.customCost||0; }
@@ -1445,7 +1448,7 @@ function renderPerf(){
 }
 
 // ---------- RANKING REPORT (排行報表) ----------
-const KIND_LABEL = {downline:'賣給下線', retail:'零售給消費者', campaign:'活動組合', gift:'贈品成本', self:'自用成本', shopee:'蝦皮抽成（舊單）', income:'其他收入（轉售等）', fixed:'固定項目', custom:'自訂項目'};
+const KIND_LABEL = {downline:'賣給下線', retail:'零售給消費者', campaign:'活動組合', gift:'贈品成本', self:'自用成本', shopee:'蝦皮抽成（舊單）', income:'其他收入（轉售等）', campaignSelf:'自用成本（活動組）', fixed:'固定項目', custom:'自訂項目'};
 const PIE_COLORS = ['#C15C7C','#B8863E','#3F6E52','#6B5E70','#9E4763','#4C7A63','#8C6239','#5A4B6B','#A6483F','#2F5233','#7A5C8C','#C98A3E'];
 function renderPieSVG(data){
   const total = data.reduce((s,d)=>s+d.value,0), size = 150, r = 55, cx = size/2, cy = size/2, circ = 2*Math.PI*r;
@@ -1479,7 +1482,7 @@ function renderReport(){
     rev += o.rev||0; cost += o.cost||0; fee += o.fee||0; disc += o.discount||0;
     customerRev[o.customer||'未填寫'] = (customerRev[o.customer||'未填寫']||0) + (o.rev||0);
     (o.items||[]).forEach(it=>{
-      const k = it.kind || 'custom'; if(!byKind[k]) byKind[k] = {rev:0, cost:0};
+      const k = it.self ? 'campaignSelf' : (it.kind || 'custom'); if(!byKind[k]) byKind[k] = {rev:0, cost:0};
       byKind[k].rev += (it.unitRev||0)*it.qty; byKind[k].cost += lineCost(it);
       if(k==='downline'||k==='retail') productQty[it.name] = (productQty[it.name]||0) + it.qty;
     });
