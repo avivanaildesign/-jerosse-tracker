@@ -1753,17 +1753,44 @@ function renderCampaignList(){
   const adoptHtml = adopt.length ? `<div class="section-title" style="margin-top:14px;">需要建立活動資料</div>` + combo + adopt.map(pid=>`<div class="camp-card"><b>${esc(itemName(pid))}</b>
     <div class="line-meta">庫存有「活動保留」${byPid[pid]} 盒，但還沒有活動資料，開單的「活動」頁籤會看不到。</div>
     <button class="btn btn-gold btn-full" style="margin-top:8px;" onclick="openAdoptCampaign('${pid.replace(/'/g,"\\'")}')">建立活動資料（不會改動庫存）</button></div>`).join('') : '';
-  if(!state.campaigns.length){ el.innerHTML = adoptHtml; return; }
-  el.innerHTML = adoptHtml + `<div class="section-title" style="margin-top:14px;">活動叫貨</div>` + state.campaigns.slice().reverse().map(c=>{
+  const visible = state.campaigns.filter(c=>!c.hidden);
+  if(!visible.length){ el.innerHTML = adoptHtml; return; }
+  const active = visible.filter(c=>!c.ended && !c.archived), past = visible.filter(c=>c.ended || c.archived);
+  const card = c=>{
     const sold = campaignSoldGroups(c.id, null);
     const gleft = campGiftLots(L, c).reduce((s,l)=>s+l.boxes,0);
-    return `<div class="camp-card ${(c.ended||c.archived)?'ended':''}"><div style="display:flex;justify-content:space-between;"><b>${esc(c.name)}</b><span class="line-meta">${c.archived?'已併入其他活動':(c.ended?'已結束 '+esc(c.endDate||''):'進行中')}</span></div>
+    return `<div class="camp-card"><div style="display:flex;justify-content:space-between;"><b>${esc(c.name)}</b><span class="line-meta">進行中</span></div>
       <div class="line-meta">${campPids(c).map(itemName).map(esc).join('／')}・買${c.paidPer}送${c.giftPer}${campPids(c).length>1?'（口味可搭配）':''}・叫貨 ${c.groups} 組（付費 ${c.groups*c.paidPer} 盒＋贈品 ${c.groups*c.giftPer} 盒）</div>
-      <div class="line-meta">已賣 ${sold} 組・剩 ${c.groups-sold} 組・${(c.ended||c.archived)?'':'未送出贈品 '+gleft+' 盒'}</div>
-      <div style="display:flex;gap:8px;margin-top:8px;">${(c.ended||c.archived)?'':`<button class="btn btn-ghost" style="flex:1;" onclick="endCampaign('${c.id}')">結束活動</button>`}
-      ${(c.ended||c.archived)?'':`<button class="btn btn-ghost" style="flex:1;" onclick="openCampaignTopup('${c.id}')">追加組數</button><button class="btn btn-ghost" style="flex:1;" onclick="editCampaignGroups('${c.id}')">改總組數</button></div><div style="display:flex;gap:8px;margin-top:8px;"><button class="btn btn-ghost" style="flex:1;" onclick="openCampaignAddFlavor('${c.id}')">加入其他口味／合併活動</button>`}
+      <div class="line-meta">已賣 ${sold} 組・剩 ${c.groups-sold} 組・未送出贈品 ${gleft} 盒</div>
+      <div style="display:flex;gap:8px;margin-top:8px;"><button class="btn btn-ghost" style="flex:1;" onclick="endCampaign('${c.id}')">結束活動</button>
+      <button class="btn btn-ghost" style="flex:1;" onclick="openCampaignTopup('${c.id}')">追加組數</button><button class="btn btn-ghost" style="flex:1;" onclick="editCampaignGroups('${c.id}')">改總組數</button></div>
+      <div style="display:flex;gap:8px;margin-top:8px;"><button class="btn btn-ghost" style="flex:1;" onclick="openCampaignAddFlavor('${c.id}')">加入其他口味／合併活動</button>
       ${sold===0?`<button class="btn btn-ghost" style="flex:1;color:var(--brick);" onclick="deleteCampaign('${c.id}')">刪除</button>`:''}</div></div>`;
-  }).join('');
+  };
+  const pastCard = c=>{
+    const sold = campaignSoldGroups(c.id, null);
+    return `<div class="camp-card ended" style="padding:10px 12px;"><div style="display:flex;justify-content:space-between;gap:8px;"><b>${esc(c.name)}</b><span class="line-meta">${c.archived?'已併入其他活動':'已結束 '+esc(c.endDate||'')}</span></div>
+      <div class="line-meta">叫貨 ${c.groups} 組・已賣 ${sold} 組</div><button class="mini" style="margin:6px 0 0;" onclick="hideCampaign('${c.id}')">從清單移除</button></div>`;
+  };
+  let h = adoptHtml + (active.length ? `<div class="section-title" style="margin-top:14px;">進行中的活動</div>` + active.map(card).join('') : '');
+  if(past.length){
+    h += `<div class="extra-head" onclick="togglePastCamps()" style="border-top:none;margin-top:8px;"><span>已結束／已合併的活動（${past.length}）</span><span>${state.showPastCamps?'▴':'▾'}</span></div>`;
+    if(state.showPastCamps) h += `<button class="btn btn-ghost btn-full" style="margin-bottom:8px;" onclick="hideAllPastCamps()">全部從清單移除</button>` + past.slice().reverse().map(pastCard).join('');
+  }
+  el.innerHTML = h;
+}
+function togglePastCamps(){ state.showPastCamps = !state.showPastCamps; renderCampaignList(); }
+async function hideCampaign(cid){
+  const c = state.campaigns.find(x=>x.id===cid); if(!c) return;
+  if(!confirm('把「'+c.name+'」從清單移除？\n訂單紀錄、報表和庫存都不受影響，只是不再顯示在這裡。')) return;
+  c.hidden = true; await saveCampaigns(); renderCampaignList(); renderProducts();
+}
+async function hideAllPastCamps(){
+  const list = state.campaigns.filter(c=>!c.hidden && (c.ended||c.archived));
+  if(!list.length) return;
+  if(!confirm('把 '+list.length+' 個已結束／已合併的活動從清單移除？\n訂單紀錄、報表和庫存都不受影響。')) return;
+  list.forEach(c=>{ c.hidden = true; });
+  await saveCampaigns(); renderCampaignList(); renderProducts();
 }
 let cpRows = 0;
 function openCampaignCreate(){
