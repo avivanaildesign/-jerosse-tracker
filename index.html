@@ -768,7 +768,21 @@ function campaignSoldGroups(cid, excludeOrderId){
 }
 function campPids(c){ return (c.pids && c.pids.length) ? c.pids : [c.pid]; }
 // 一組 = paidPer 盒付費 + giftPer 盒贈品，口味可自由搭配。mixList = 每組各口味盒數 [{pid,n}]
+// 固定組合活動：每組的付費商品與贈品、數量都固定
+function allocBundle(lots, c, groups, loc){
+  const alloc = []; let short = 0;
+  const miss = (pid, qty, where)=>{ if(qty>0){ alloc.push({key:'', unit:'box', qty, cost:0, pid, loc:where}); short += qty; } };
+  const take = (pid, where, need)=>{
+    const list = Object.values(lots).filter(l=>l.pid===pid && l.loc===where).sort(byLot);
+    for(const l of list){ if(need<=0) break; const t=Math.min(need, Math.max(l.boxes,0)); if(t>0){ alloc.push({key:l.key, unit:'box', qty:t, cost:l.cost, lotId:l.lotId, kind:l.kind, pid:l.pid}); l.boxes-=t; need-=t; } }
+    return need;
+  };
+  (c.paidItems||[]).forEach(it=>{ miss(it.pid, take(it.pid, loc, groups*it.n), loc); });
+  (c.giftItems||[]).forEach(it=>{ miss(it.pid, take(it.pid, 'event', groups*it.n), 'event'); });
+  return {alloc, short};
+}
 function allocCampaign(lots, c, groups, loc, mixList, giftPid){
+  if(c.type==='bundle') return allocBundle(lots, c, groups, loc);
   const alloc = []; let short = 0;
   const miss = (pid, qty, where)=>{ if(qty>0){ alloc.push({key:'', unit:'box', qty, cost:0, pid, loc:where}); short += qty; } };
   const take = (filter, need)=>{
@@ -949,7 +963,7 @@ function renderProducts(){
     area.innerHTML = `<div class="section-title" style="margin-top:0;">進行中的活動（點選加入一組）</div><div class="grid">` + act.map(c=>{
       const left = c.groups - campaignSoldGroups(c.id, null);
       return `<div class="pcard" onclick="addCampaignLine('${c.id}')"><div class="pname">${esc(c.name)}</div>
-        <div class="pspec">${campPids(c).map(itemName).map(esc).join('／')} · 買${c.paidPer}送${c.giftPer}${campPids(c).length>1?'（口味可搭配）':''}</div>
+        <div class="pspec">${c.type==='bundle' ? esc(bundleDesc(c)) : campPids(c).map(itemName).map(esc).join('／')+' · 買'+c.paidPer+'送'+c.giftPer+(campPids(c).length>1?'（口味可搭配）':'')}</div>
         <div class="pcost">剩 <b>${left}</b> / ${c.groups} 組</div></div>`;
     }).join('') + `</div>`;
     return;
@@ -990,6 +1004,10 @@ function addDirect(id){
 }
 function addCampaignLine(cid){
   const c = state.campaigns.find(x=>x.id===cid); if(!c) return;
+  if(c.type==='bundle'){
+    addLine({pid:c.pid, name:c.name+'（組合）', kind:'campaign', campaignId:cid, qty:1, unitRev:c.price||0, unit:'box'});
+    return;
+  }
   const p = PRODUCTS.find(x=>x.id===c.pid), pr = p ? priceFor(p) : null;
   const pids = campPids(c);
   addLine({pid:c.pid, name:c.name+'（買'+c.paidPer+'送'+c.giftPer+'）', kind:'campaign', campaignId:cid, qty:1, unitRev:pr!=null ? pr*c.paidPer : 0, unit:'box',
@@ -1203,7 +1221,9 @@ function renderOrderLine(ln, i, r, c){
       h += `<div class="ol-sub">扣貨：${allocText(r) || '—'} <button class="mini" onclick="openLotPicker(${i})">批次</button></div>`;
     } else if(ln.kind==='campaign'){
       const cp = state.campaigns.find(x=>x.id===ln.campaignId), pids = cp ? campPids(cp) : [];
-      if(cp && pids.length>1){
+      if(cp && cp.type==='bundle'){
+        h += `<div class="ol-sub" style="margin-top:8px;">每組內容：${bundleDesc(cp)}</div>`;
+      } else if(cp && pids.length>1){
         const per = cp.paidPer+cp.giftPer, ml = ln.mixList||[];
         const sum = ml.reduce((x,m)=>x+(m.n||0),0);
         h += `<div class="ol-sub" style="margin-top:8px;">每組 ${per} 盒，口味自己搭配：</div>` + pids.map(p=>{
@@ -1760,11 +1780,11 @@ function renderCampaignList(){
     const sold = campaignSoldGroups(c.id, null);
     const gleft = campGiftLots(L, c).reduce((s,l)=>s+l.boxes,0);
     return `<div class="camp-card"><div style="display:flex;justify-content:space-between;"><b>${esc(c.name)}</b><span class="line-meta">進行中</span></div>
-      <div class="line-meta">${campPids(c).map(itemName).map(esc).join('／')}・買${c.paidPer}送${c.giftPer}${campPids(c).length>1?'（口味可搭配）':''}・叫貨 ${c.groups} 組（付費 ${c.groups*c.paidPer} 盒＋贈品 ${c.groups*c.giftPer} 盒）</div>
+      <div class="line-meta">${c.type==='bundle' ? esc(bundleDesc(c))+'・叫貨 '+c.groups+' 組'+(c.price?'・每組 '+fmt(c.price):'') : campPids(c).map(itemName).map(esc).join('／')+'・買'+c.paidPer+'送'+c.giftPer+(campPids(c).length>1?'（口味可搭配）':'')+'・叫貨 '+c.groups+' 組（付費 '+c.groups*c.paidPer+' 盒＋贈品 '+c.groups*c.giftPer+' 盒）'}</div>
       <div class="line-meta">已賣 ${sold} 組・剩 ${c.groups-sold} 組・未送出贈品 ${gleft} 盒</div>
       <div style="display:flex;gap:8px;margin-top:8px;"><button class="btn btn-ghost" style="flex:1;" onclick="endCampaign('${c.id}')">結束活動</button>
       <button class="btn btn-ghost" style="flex:1;" onclick="openCampaignTopup('${c.id}')">追加組數</button><button class="btn btn-ghost" style="flex:1;" onclick="editCampaignGroups('${c.id}')">改總組數</button></div>
-      <div style="display:flex;gap:8px;margin-top:8px;"><button class="btn btn-ghost" style="flex:1;" onclick="openCampaignAddFlavor('${c.id}')">加入其他口味／合併活動</button>
+      <div style="display:flex;gap:8px;margin-top:8px;">${c.type==='bundle' ? `<button class="btn btn-ghost" style="flex:1;" onclick="editCampaignPrice('${c.id}')">改每組售價</button>` : `<button class="btn btn-ghost" style="flex:1;" onclick="openCampaignAddFlavor('${c.id}')">加入其他口味／合併活動</button>`}
       ${sold===0?`<button class="btn btn-ghost" style="flex:1;color:var(--brick);" onclick="deleteCampaign('${c.id}')">刪除</button>`:''}</div></div>`;
   };
   const pastCard = c=>{
@@ -1793,7 +1813,7 @@ async function hideAllPastCamps(){
   await saveCampaigns(); renderCampaignList(); renderProducts();
 }
 let cpRows = 0;
-function openCampaignCreate(){
+function openCampaignCreateMix(){
   cpRows = 0;
   document.getElementById('mName').textContent = '新增活動叫貨';
   document.getElementById('mSpec').textContent = '可以加好幾個口味，客人一組可自由搭配';
@@ -1974,6 +1994,7 @@ function campGiftLots(L, c){
 }
 function openCampaignTopup(cid){
   const c = state.campaigns.find(x=>x.id===cid); if(!c) return;
+  if(c.type==='bundle') return openBundleTopup(cid);
   const multi = campPids(c).length>1;
   const paidEntry = state.stockEntries.find(e=>c.paidLotId && e.id===c.paidLotId) || state.stockEntries.find(e=>e.campaignId===cid && e.kind==='purchase');
   const cost = paidEntry ? paidEntry.unitCost : defaultCostFor(c.pid);
@@ -1994,6 +2015,7 @@ function openCampaignTopup(cid){
 }
 async function confirmTopup(cid){
   const c = state.campaigns.find(x=>x.id===cid); if(!c) return;
+  if(c.type==='bundle') return confirmBundleTopup(cid);
   const n = parseInt(document.getElementById('tuGroups').value)||0;
   if(n<=0){ alert('請輸入要追加的組數'); return; }
   const multi = campPids(c).length>1, date = document.getElementById('tuDate').value || todayTW();
@@ -2008,6 +2030,125 @@ async function confirmTopup(cid){
   await Promise.all([saveStock(), saveCampaigns()]); closeModal(); renderStockTab(); renderProducts();
 }
 
+
+// ---------- 固定組合活動 ----------
+function bundleDesc(c){
+  const f = arr => (arr||[]).map(i=>itemName(i.pid)+'×'+i.n).join('、');
+  return '付費：'+f(c.paidItems)+' → 贈送：'+f(c.giftItems);
+}
+function bundleSeg(mode){
+  return `<div class="seg" style="margin-bottom:12px;"><button class="${mode==='mix'?'on':''}" onclick="openCampaignCreate('mix')">買三送一（口味可搭配）</button><button class="${mode==='bundle'?'on':''}" onclick="openCampaignCreate('bundle')">固定組合</button></div>`;
+}
+function openCampaignCreate(mode){
+  mode = mode || 'mix';
+  if(mode==='bundle') openBundleCreate(); else openCampaignCreateMix();
+  document.getElementById('mBody').insertAdjacentHTML('afterbegin', bundleSeg(mode));
+}
+let bnRows = {paid:0, gift:0};
+function bnOpts(){ return PRODUCTS.filter(p=>p.cat==='fiber'||p.cat==='skin').map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join(''); }
+function openBundleCreate(){
+  bnRows = {paid:0, gift:0};
+  document.getElementById('mName').textContent = '新增活動叫貨（固定組合）';
+  document.getElementById('mSpec').textContent = '每組的商品和數量固定，例如：付費 洗髮露1＋養髮原液2，贈送 體驗包5＋洗髮露1';
+  document.getElementById('mBody').innerHTML = `<div class="custom-form" style="padding:0;border:none;">
+    <div class="fld-lab">活動名稱</div><div class="row"><input id="bnName" placeholder="例如：法樂蓬組合"></div>
+    <div class="row"><div style="flex:1;"><div class="fld-lab">叫貨組數</div><input id="bnGroups" type="text" inputmode="numeric" oninput="bnSum()"></div>
+    <div style="flex:1;"><div class="fld-lab">每組售價（選填）</div><input id="bnPrice" type="text" inputmode="decimal" placeholder="開單時可再改"></div></div>
+    <div class="fld-lab">每組「付費」的商品</div><div id="bnPaidBox"></div><button class="mini" style="margin:2px 0 10px;" onclick="addBundleRow('paid')">＋ 加入付費商品</button>
+    <div class="fld-lab">每組「贈送」的商品</div><div id="bnGiftBox"></div><button class="mini" style="margin:2px 0 10px;" onclick="addBundleRow('gift')">＋ 加入贈送商品</button>
+    <div id="bnSum" class="line-meta" style="margin-bottom:10px;line-height:1.7;"></div>
+    <div class="row"><div style="flex:1;"><div class="fld-lab">付費正貨放哪裡</div><select id="bnLoc"><option value="offline">線下庫存</option><option value="online">線上庫存</option></select></div>
+    <div style="flex:1;"><div class="fld-lab">叫貨日期</div><input id="bnDate" type="date" value="${todayTW()}"></div></div>
+    <div class="fld-lab">庫存登記</div><div class="row"><select id="bnStock"><option value="add">依組數自動登記進貨（付費入庫存、贈品入活動保留）</option><option value="none">庫存已經登記好，只建立活動</option></select></div>
+    <button class="btn btn-gold btn-full" onclick="confirmBundle()">建立活動（贈品成本 $0）</button></div>`;
+  document.getElementById('mFooter').innerHTML = '';
+  document.getElementById('overlay').classList.add('show');
+  addBundleRow('paid'); addBundleRow('gift');
+}
+function addBundleRow(kind){
+  const k = bnRows[kind]++, box = document.getElementById(kind==='paid'?'bnPaidBox':'bnGiftBox');
+  const div = document.createElement('div'); div.id = 'bn-'+kind+'-'+k; div.style.cssText = 'border:1px solid var(--line);border-radius:12px;padding:8px 10px;margin-bottom:8px;';
+  div.innerHTML = `<div class="row"><select id="bnPid-${kind}-${k}" onchange="bnCost('${kind}',${k})">${bnOpts()}</select></div>
+    <div class="row"><div style="flex:1;"><div class="fld-lab">每組數量</div><input id="bnN-${kind}-${k}" type="text" inputmode="numeric" value="1" oninput="bnSum()"></div>
+    ${kind==='paid' ? `<div style="flex:1;"><div class="fld-lab">每個進貨成本</div><input id="bnC-${kind}-${k}" type="text" inputmode="decimal"></div>` : ''}</div>
+    ${k>0 ? `<button class="mini" style="margin-left:0;" onclick="document.getElementById('bn-${kind}-${k}').remove();bnSum();">移除</button>` : ''}`;
+  box.appendChild(div); bnCost(kind,k); bnSum();
+}
+function bnCost(kind,k){
+  if(kind!=='paid') return;
+  const dc = defaultCostFor(document.getElementById('bnPid-paid-'+k).value);
+  document.getElementById('bnC-paid-'+k).value = dc!=null ? dc : '';
+}
+function bnRowsOf(kind){
+  const out = [];
+  for(let k=0;k<bnRows[kind];k++){
+    if(!document.getElementById('bn-'+kind+'-'+k)) continue;
+    out.push({k, pid:document.getElementById('bnPid-'+kind+'-'+k).value, n:parseInt(document.getElementById('bnN-'+kind+'-'+k).value)||0,
+      cost: kind==='paid' ? document.getElementById('bnC-paid-'+k).value.trim() : ''});
+  }
+  return out;
+}
+function bnSum(){
+  const el = document.getElementById('bnSum'); if(!el) return;
+  const g = parseInt(document.getElementById('bnGroups').value)||0;
+  const f = arr => arr.filter(r=>r.n>0).map(r=>itemName(r.pid)+' '+(g*r.n)+' 個').join('、') || '—';
+  el.innerHTML = g>0 ? `${g} 組共需　付費：${f(bnRowsOf('paid'))}<br>贈送：${f(bnRowsOf('gift'))}` : '填組數後，這裡會列出每個商品要入庫的數量';
+}
+async function confirmBundle(){
+  const name = document.getElementById('bnName').value.trim(), groups = parseInt(document.getElementById('bnGroups').value)||0;
+  const price = Number(document.getElementById('bnPrice').value)||0, loc = document.getElementById('bnLoc').value, date = document.getElementById('bnDate').value || todayTW();
+  const addStock = document.getElementById('bnStock').value==='add';
+  const paid = bnRowsOf('paid').filter(r=>r.n>0), gift = bnRowsOf('gift').filter(r=>r.n>0);
+  if(!name || groups<=0 || !paid.length || !gift.length){ alert('請填活動名稱、組數，並至少各加一個付費商品和一個贈送商品'); return; }
+  if(new Set(paid.map(r=>r.pid)).size!==paid.length || new Set(gift.map(r=>r.pid)).size!==gift.length){ alert('同一個商品在付費或贈送裡請只填一列（數量填多一點即可）'); return; }
+  if(addStock && paid.some(r=>r.cost==='' || isNaN(Number(r.cost)))){ alert('請填每個付費商品的實際進貨成本'); return; }
+  const cid = 'c'+uid();
+  if(addStock){
+    paid.forEach(r=>state.stockEntries.unshift({id:uid(), pid:r.pid, name:itemName(r.pid), source:loc==='online'?'線上雲倉':'線下叫貨', loc, qty:groups*r.n, unitCost:Number(r.cost), date, note:'活動：'+name, kind:'purchase', campaignId:cid}));
+    gift.forEach(r=>state.stockEntries.unshift({id:uid(), pid:r.pid, name:itemName(r.pid), source:'活動贈品轉入', loc:'event', qty:groups*r.n, unitCost:0, date, note:'活動贈品：'+name, kind:'gift', campaignId:cid}));
+  }
+  const pids = []; paid.concat(gift).forEach(r=>{ if(pids.indexOf(r.pid)<0) pids.push(r.pid); });
+  state.campaigns.push({id:cid, name, type:'bundle', pid:paid[0].pid, pids, groups, paidItems:paid.map(r=>({pid:r.pid,n:r.n})), giftItems:gift.map(r=>({pid:r.pid,n:r.n})),
+    paidPer:paid.reduce((x,r)=>x+r.n,0), giftPer:gift.reduce((x,r)=>x+r.n,0), price, date, paidLotId:null, giftLotId:null, ended:false});
+  await Promise.all([saveStock(), saveCampaigns()]); closeModal(); renderStockTab(); renderProducts();
+}
+async function editCampaignPrice(cid){
+  const c = state.campaigns.find(x=>x.id===cid); if(!c) return;
+  const v = prompt('「'+c.name+'」每組預設售價（開單時還可以再改）', String(c.price||''));
+  if(v===null) return;
+  c.price = Number(v)||0; await saveCampaigns(); renderStockTab(); renderProducts();
+}
+function openBundleTopup(cid){
+  const c = state.campaigns.find(x=>x.id===cid); if(!c) return;
+  const sold = campaignSoldGroups(c.id, null);
+  const costOf = pid => { const e = state.stockEntries.find(x=>x.campaignId===cid && x.pid===pid && x.kind==='purchase'); return e ? e.unitCost : defaultCostFor(pid); };
+  document.getElementById('mName').textContent = '追加組數';
+  document.getElementById('mSpec').textContent = c.name+'・目前總 '+c.groups+' 組，已賣 '+sold+' 組，剩 '+(c.groups-sold)+' 組';
+  document.getElementById('mBody').innerHTML = `<div class="custom-form" style="padding:0;border:none;">
+    <div class="line-meta" style="margin-bottom:8px;">每組內容：${esc(bundleDesc(c))}</div>
+    <div class="fld-lab">追加幾組</div><div class="row"><input id="tuGroups" type="text" inputmode="numeric" placeholder="例如 5"></div>
+    <div class="fld-lab">庫存</div><div class="row"><select id="tuMode"><option value="add">依組數自動登記進貨</option><option value="none">庫存已另外登記，只增加可賣組數</option></select></div>
+    <div class="row"><div style="flex:1;"><div class="fld-lab">付費正貨放哪裡</div><select id="tuLoc"><option value="offline">線下庫存</option><option value="online">線上庫存</option></select></div></div>
+    ${(c.paidItems||[]).map((it,k)=>`<div class="row"><div style="flex:1;"><div class="fld-lab">${esc(itemName(it.pid))} 每個成本</div><input id="tuC${k}" type="text" inputmode="decimal" value="${costOf(it.pid)!=null?costOf(it.pid):''}"></div></div>`).join('')}
+    <div class="fld-lab">日期</div><div class="row"><input id="tuDate" type="date" value="${todayTW()}"></div>
+    <button class="btn btn-gold btn-full" onclick="confirmTopup('${c.id}')">追加</button></div>`;
+  document.getElementById('mFooter').innerHTML = '';
+  document.getElementById('overlay').classList.add('show');
+}
+async function confirmBundleTopup(cid){
+  const c = state.campaigns.find(x=>x.id===cid); if(!c) return;
+  const n = parseInt(document.getElementById('tuGroups').value)||0;
+  if(n<=0){ alert('請輸入要追加的組數'); return; }
+  const mode = document.getElementById('tuMode').value, loc = document.getElementById('tuLoc').value, date = document.getElementById('tuDate').value || todayTW();
+  if(mode==='add'){
+    const costs = (c.paidItems||[]).map((it,k)=>document.getElementById('tuC'+k).value.trim());
+    if(costs.some(v=>v==='' || isNaN(Number(v)))){ alert('請填每個付費商品的實際進貨成本'); return; }
+    (c.paidItems||[]).forEach((it,k)=>state.stockEntries.unshift({id:uid(), pid:it.pid, name:itemName(it.pid), source:loc==='online'?'線上雲倉':'線下叫貨', loc, qty:n*it.n, unitCost:Number(costs[k]), date, note:'活動追加：'+c.name, kind:'purchase', campaignId:cid}));
+    (c.giftItems||[]).forEach(it=>state.stockEntries.unshift({id:uid(), pid:it.pid, name:itemName(it.pid), source:'活動贈品轉入', loc:'event', qty:n*it.n, unitCost:0, date, note:'活動追加贈品：'+c.name, kind:'gift', campaignId:cid}));
+  }
+  c.groups += n;
+  await Promise.all([saveStock(), saveCampaigns()]); closeModal(); renderStockTab(); renderProducts();
+}
 
 // ---------- INIT / LOGIN ----------
 let appStarted = false;
