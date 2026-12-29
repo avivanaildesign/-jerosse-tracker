@@ -293,7 +293,7 @@ input,select,textarea{font-size:16px;}
       <div class="d-val" id="stockTotalValue" style="font-size:24px;color:var(--gold);">$0</div>
     </div>
     <div id="stockStartBox"></div>
-    <button class="btn btn-gold btn-full" onclick="openCampaignCreate()">＋ 新增活動叫貨（買三送一）</button>
+    <button class="btn btn-gold btn-full" onclick="openCampaignCreate()">＋ 新增活動叫貨</button>
     <div id="campaignList"></div>
     <div class="cat-tabs" id="stockCatTabs" style="margin-top:14px;"></div>
     <div id="stockGrid"></div>
@@ -2037,10 +2037,10 @@ function bundleDesc(c){
   return '付費：'+f(c.paidItems)+' → 贈送：'+f(c.giftItems);
 }
 function bundleSeg(mode){
-  return `<div class="seg" style="margin-bottom:12px;"><button class="${mode==='mix'?'on':''}" onclick="openCampaignCreate('mix')">買三送一（口味可搭配）</button><button class="${mode==='bundle'?'on':''}" onclick="openCampaignCreate('bundle')">固定組合</button></div>`;
+  return `<div class="seg" style="margin-bottom:12px;"><button class="${mode==='bundle'?'on':''}" onclick="openCampaignCreate('bundle')">指定商品組合</button><button class="${mode==='mix'?'on':''}" onclick="openCampaignCreate('mix')">口味可互換（買幾送幾）</button></div>`;
 }
 function openCampaignCreate(mode){
-  mode = mode || 'mix';
+  mode = mode || 'bundle';
   if(mode==='bundle') openBundleCreate(); else openCampaignCreateMix();
   document.getElementById('mBody').insertAdjacentHTML('afterbegin', bundleSeg(mode));
 }
@@ -2049,7 +2049,7 @@ function bnOpts(){ return PRODUCTS.filter(p=>p.cat==='fiber'||p.cat==='skin').ma
 function openBundleCreate(){
   bnRows = {paid:0, gift:0};
   document.getElementById('mName').textContent = '新增活動叫貨（固定組合）';
-  document.getElementById('mSpec').textContent = '每組的商品和數量固定，例如：付費 洗髮露1＋養髮原液2，贈送 體驗包5＋洗髮露1';
+  document.getElementById('mSpec').textContent = '每組要買哪些商品、送哪些商品、各幾個，自己指定。例如：付費 小白瓶 2，贈送 護手霜 1';
   document.getElementById('mBody').innerHTML = `<div class="custom-form" style="padding:0;border:none;">
     <div class="fld-lab">活動名稱</div><div class="row"><input id="bnName" placeholder="例如：法樂蓬組合"></div>
     <div class="row"><div style="flex:1;"><div class="fld-lab">叫貨組數</div><input id="bnGroups" type="text" inputmode="numeric" oninput="bnSum()"></div>
